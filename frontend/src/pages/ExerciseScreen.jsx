@@ -1,12 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import LessonHeader from '../components/LessonHeader';
 import QuestionStatement from '../components/QuestionStatement';
 import AnswerOptions from '../components/AnswerOptions';
 import FeedbackBanner from '../components/FeedbackBanner';
+import OutOfLivesModal from '../components/OutOfLivesModal';
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 
-export default function ExerciseScreen({ onStartReview }) {
+/**
+ * @param {function} onStartReview - Abre a lição de revisão
+ * @param {object|null} hearts - Estado de vidas compartilhado (vem do App)
+ * @param {function} onHeartsUpdated - Atualiza o estado de vidas no App
+ */
+export default function ExerciseScreen({
+  onStartReview,
+  hearts,
+  onHeartsUpdated,
+}) {
   const [currentQuestion, setCurrentQuestion] = useState(1);
   const [lesson, setLesson] = useState(null);
   const [selectedAnswer, setSelectedAnswer] = useState(null);
@@ -16,35 +26,26 @@ export default function ExerciseScreen({ onStartReview }) {
   const [isLoadingLesson, setIsLoadingLesson] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
-  const [lives, setLives] = useState(5);
-  const [isOutOfLives, setIsOutOfLives] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
-const totalQuestions = 5;
+  const lessonRef = useRef(null);
 
-useEffect(() => {
-  const fetchHearts = async () => {
-    try {
-      const response = await fetch(`${API_URL}/hearts`);
+  useEffect(() => {
+    lessonRef.current = lesson;
+  }, [lesson]);
 
-      if (!response.ok) {
-        throw new Error('Não foi possível carregar as vidas.');
-      }
+  const totalQuestions = 5;
 
-      const data = await response.json();
-      setLives(data.lives);
+  // O bloqueio vem do estado compartilhado: lives <= 0 ou is_blocked.
+  // Também é acionado manualmente quando a API responde 403.
+  const isOutOfLives =
+    Boolean(hearts) && (hearts.lives <= 0 || hearts.is_blocked === true);
 
-      if (data.lives <= 0) {
-        setIsOutOfLives(true);
-      } else {
-        setIsOutOfLives(false);
-      }
-    } catch (err) {
-      console.error('Erro ao buscar vidas:', err);
+  const markOutOfLives = () => {
+    if (onHeartsUpdated) {
+      onHeartsUpdated({ lives: 0, is_blocked: true });
     }
   };
-
-  fetchHearts();
-}, []);
 
   const getOptionLabel = (option) => {
     if (typeof option === 'string') return option;
@@ -71,13 +72,16 @@ useEffect(() => {
         const response = await fetch(`${API_URL}/lessons/${currentQuestion}`);
 
         if (!response.ok) {
-          if(response.status === 403) {
-            setIsOutOfLives(true);
-            setLives(0);
-            throw new Error('Você não tem vidas suficientes para continuar. Por favor, Faça uma revisão para recuperar vidas ou aguarde.');
+          if (response.status === 403) {
+            if (onHeartsUpdated) {
+              onHeartsUpdated({ lives: 0, is_blocked: true });
+            }
+            throw new Error(
+              'Você não tem vidas suficientes para continuar. Por favor, faça uma revisão para recuperar vidas ou aguarde.'
+            );
           }
           const detail =
-          response.status === 404
+            response.status === 404
               ? `Lição ${currentQuestion} não encontrada no servidor.`
               : 'Não foi possível carregar a lição.';
           throw new Error(detail);
@@ -108,7 +112,17 @@ useEffect(() => {
     return () => {
       isMounted = false;
     };
-  }, [currentQuestion]);
+  }, [currentQuestion, reloadKey, onHeartsUpdated]);
+
+  // Chamado pelo modal quando uma vida regenera (lives > 0).
+  const handleUnlock = () => {
+    setError(null);
+
+    // Se a lição não chegou a carregar por causa do 403, busca novamente.
+    if (!lessonRef.current) {
+      setReloadKey((prev) => prev + 1);
+    }
+  };
 
   const handleCloseLesson = () => {
     if (
@@ -141,15 +155,19 @@ useEffect(() => {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({lesson_id: currentQuestion, answer: answerPayload }),
+          body: JSON.stringify({
+            lesson_id: currentQuestion,
+            answer: answerPayload,
+          }),
         }
       );
 
       if (!response.ok) {
-        if(response.status === 403) {
-          setIsOutOfLives(true);
-          setLives(0);
-          throw new Error('Você não tem vidas suficientes para continuar. Por favor, Faça uma revisão para recuperar vidas ou aguarde.');
+        if (response.status === 403) {
+          markOutOfLives();
+          throw new Error(
+            'Você não tem vidas suficientes para continuar. Por favor, faça uma revisão para recuperar vidas ou aguarde.'
+          );
         }
         const detail =
           response.status === 404
@@ -163,9 +181,13 @@ useEffect(() => {
       const data = await response.json();
       setIsCorrect(data.is_correct);
       setCorrectAnswer(data.correct_answer);
-      if (data.hearts){
-        setLives(data.hearts.lives);
+
+      // Atualiza o contador na hora; se lives chegou a 0 o modal abre
+      // imediatamente, com o FeedbackBanner ainda visível ao fundo.
+      if (data.hearts && onHeartsUpdated) {
+        onHeartsUpdated(data.hearts);
       }
+
       setIsChecking(true);
     } catch (err) {
       setError(
@@ -189,7 +211,9 @@ useEffect(() => {
     }
   };
 
-  const optionLabels = lesson?.options ? lesson.options.map(getOptionLabel) : [];
+  const optionLabels = lesson?.options
+    ? lesson.options.map(getOptionLabel)
+    : [];
 
   return (
     <div className="min-h-screen bg-[#131f24] text-white flex flex-col justify-between">
@@ -197,7 +221,10 @@ useEffect(() => {
         currentStep={currentQuestion}
         totalSteps={totalQuestions}
         onClose={handleCloseLesson}
-        lives={lives}
+        lives={hearts?.lives}
+        maxLives={hearts?.max_lives}
+        nextRegenerationSeconds={hearts?.next_regeneration_seconds}
+        onHeartsLoaded={onHeartsUpdated}
       />
 
       <main className="flex-1 flex flex-col items-center justify-center max-w-2xl w-full mx-auto px-4 pb-12">
@@ -228,23 +255,10 @@ useEffect(() => {
                 />
               </div>
             </>
-                    ) : isOutOfLives ? (
-            <div className="py-8 space-y-4">
-              <h2 className="text-2xl font-bold text-red-400">
-                Você está sem vidas!
-              </h2>
-
-              <p className="text-gray-300">
-                Complete uma revisão acertando 3 questões para recuperar uma vida.
-              </p>
-
-              <button
-                onClick={onStartReview}
-                className="px-6 py-3 rounded-xl font-bold bg-green-500 text-green-950 hover:bg-green-600 transition"
-              >
-                Fazer revisão
-              </button>
-            </div>
+          ) : isOutOfLives ? (
+            <p className="py-8 text-gray-400">
+              Exercício bloqueado: você está sem vidas.
+            </p>
           ) : (
             <p className="py-8 text-gray-400">
               Nenhum exercício disponível nesta etapa.
@@ -258,7 +272,7 @@ useEffect(() => {
           <FeedbackBanner isCorrect={isCorrect} correctAnswer={correctAnswer} />
         )}
 
-        {error && (
+        {error && !isOutOfLives && (
           <p
             role="alert"
             className="max-w-4xl mx-auto px-4 pt-4 text-sm font-bold text-red-400 text-center"
@@ -302,6 +316,15 @@ useEffect(() => {
           </button>
         </div>
       </footer>
+
+      {isOutOfLives && (
+        <OutOfLivesModal
+          nextRegenerationSeconds={hearts?.next_regeneration_seconds}
+          onStartReview={onStartReview}
+          onHeartsUpdated={onHeartsUpdated}
+          onUnlock={handleUnlock}
+        />
+      )}
     </div>
   );
 }
