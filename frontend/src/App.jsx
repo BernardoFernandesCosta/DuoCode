@@ -1,16 +1,45 @@
-
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import ExerciseScreen from './pages/ExerciseScreen';
 import CodeExerciseScreen from './pages/CodeExerciseScreen';
 import ReviewScreen from './pages/ReviewScreen';
 
+// Formato igual ao retornado por GET /hearts (e por data.hearts nas validações).
+const DEFAULT_HEARTS = {
+  lives: 5,
+  max_lives: 5,
+  is_blocked: false,
+  next_regeneration_at: null,
+  next_regeneration_seconds: 0,
+};
+
 function App() {
   const [mode, setMode] = useState('multiple_choice');
   const [returnMode, setReturnMode] = useState('multiple_choice');
-  const [lives, setLives] = useState(5);
 
-  function handleLivesUpdated(hearts) {
-    setLives(hearts.lives);
+  // Fonte única de verdade das vidas, compartilhada entre as telas.
+  // Começa como null até a primeira resposta do backend (GET /hearts via LessonHeader).
+  const [hearts, setHearts] = useState(null);
+
+  // Aceita o objeto completo do backend ou uma atualização parcial
+  // (ex: { lives: 0, is_blocked: true } quando a API responde 403).
+  // Também é usado pelo ReviewScreen via `onLivesUpdated`.
+  const handleHeartsUpdated = useCallback((incoming) => {
+    if (!incoming || typeof incoming !== 'object') return;
+
+    setHearts((previous) => ({
+      ...DEFAULT_HEARTS,
+      ...previous,
+      ...incoming,
+    }));
+  }, []);
+
+  // Abre a revisão guardando de onde o usuário veio, sem sobrescrever
+  // o returnMode caso a revisão já esteja aberta.
+  function startReview() {
+    if (mode !== 'review') {
+      setReturnMode(mode);
+    }
+    setMode('review');
   }
 
   return (
@@ -51,7 +80,7 @@ function App() {
 
             <button
               type="button"
-              onClick={() => {setReturnMode(mode); setMode('review');}}
+              onClick={startReview}
               className={`px-4 py-1.5 rounded-lg text-sm font-bold transition ${
                 mode === 'review'
                   ? 'bg-green-500 text-green-950'
@@ -67,16 +96,20 @@ function App() {
       <div className="flex-1 flex flex-col">
         {mode === 'multiple_choice' ? (
           <ExerciseScreen
-            onStartReview={() => setMode('review')}
+            onStartReview={startReview}
+            hearts={hearts}
+            onHeartsUpdated={handleHeartsUpdated}
           />
         ) : mode === 'code' ? (
           <CodeExerciseScreen
-            onStartReview={() => setMode('review')}
+            onStartReview={startReview}
+            hearts={hearts}
+            onHeartsUpdated={handleHeartsUpdated}
           />
         ) : (
           <ReviewScreen
-            onBack={() => setMode('multiple_choice')}
-            onLivesUpdated={handleLivesUpdated}
+            onBack={() => setMode(returnMode)}
+            onLivesUpdated={handleHeartsUpdated}
           />
         )}
       </div>
